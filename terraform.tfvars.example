@@ -1,0 +1,20 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is git-ignored.
+
+project_id = "my-livesync-project"
+
+# DuckDNS: log in at https://www.duckdns.org, create the subdomain, copy the token.
+duckdns_subdomain = "mahee-notes"   # -> https://mahee-notes.duckdns.org
+duckdns_token     = "00000000-0000-0000-0000-000000000000"
+
+# Optional: Let's Encrypt expiry notices
+acme_email = ""
+
+# Optional: budget alert. Find the ID with: gcloud billing accounts list
+billing_account_id = ""
+budget_amount      = 1
+
+# Defaults (free-tier safe), change only if needed
+# region            = "us-central1"
+# zone              = "us-central1-a"
+# data_disk_size_gb = 20
+# couchdb_user      = "livesync-admin"

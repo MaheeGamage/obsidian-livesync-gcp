@@ -1,0 +1,220 @@
+#cloud-config
+# Rendered by OpenTofu. Runs once, on the VM's first boot.
+
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - unattended-upgrades
+
+# 1 GB swap so CouchDB survives memory spikes on the 1 GB e2-micro.
+swap:
+  filename: /swapfile
+  size: 1073741824
+  maxsize: 1073741824
+
+# Format the data disk only if it has no filesystem yet (keeps data on re-create).
+fs_setup:
+  - label: livesync-data
+    filesystem: ext4
+    device: ${data_device}
+    partition: none
+    overwrite: false
+
+mounts:
+  - [ "${data_device}", /mnt/livesync-data, ext4, "defaults,nofail,discard", "0", "2" ]
+
+write_files:
+  # ---------------------------------------------------------------- system
+  - path: /etc/sysctl.d/90-livesync.conf
+    content: |
+      vm.swappiness = 10
+
+  - path: /etc/apt/apt.conf.d/21livesync-auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+  # Reboots keep the ephemeral IP; containers restart automatically.
+  - path: /etc/apt/apt.conf.d/52livesync-unattended
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "03:30";
+
+  - path: /etc/docker/daemon.json
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": { "max-size": "10m", "max-file": "3" }
+      }
+
+  # ---------------------------------------------------------------- DuckDNS
+  - path: /etc/duckdns.env
+    permissions: "0600"
+    content: |
+      DUCKDNS_SUBDOMAIN=${duckdns_subdomain}
+      DUCKDNS_TOKEN=${duckdns_token}
+
+  - path: /usr/local/bin/duckdns-update
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # Points <subdomain>.duckdns.org at this VM's current public IP.
+      set -eu
+      . /etc/duckdns.env
+      resp=$(curl -fsS --max-time 30 \
+        "https://www.duckdns.org/update?domains=$${DUCKDNS_SUBDOMAIN}&token=$${DUCKDNS_TOKEN}&ip=")
+      if [ "$resp" != "OK" ]; then
+        echo "DuckDNS update failed: $resp" >&2
+        exit 1
+      fi
+
+  - path: /etc/systemd/system/duckdns-update.service
+    content: |
+      [Unit]
+      Description=Update DuckDNS record
+      Wants=network-online.target
+      After=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/bin/duckdns-update
+
+  - path: /etc/systemd/system/duckdns-update.timer
+    content: |
+      [Unit]
+      Description=Update DuckDNS record every 5 minutes
+
+      [Timer]
+      OnBootSec=30s
+      OnUnitActiveSec=5min
+
+      [Install]
+      WantedBy=timers.target
+
+  # ---------------------------------------------------------------- CouchDB
+  - path: /opt/livesync/.env
+    permissions: "0600"
+    content: |
+      COUCHDB_USER=${couchdb_user}
+      COUCHDB_PASSWORD=${couchdb_password}
+
+  # Settings required by Self-hosted LiveSync.
+  - path: /opt/livesync/couchdb/local.d/livesync.ini
+    content: |
+      [couchdb]
+      single_node = true
+      max_document_size = 50000000
+
+      [chttpd]
+      bind_address = 0.0.0.0
+      require_valid_user = true
+      max_http_request_size = 4294967296
+      enable_cors = true
+
+      [chttpd_auth]
+      require_valid_user = true
+      authentication_redirect = /_utils/session.html
+
+      [httpd]
+      WWW-Authenticate = Basic realm="couchdb"
+      enable_cors = true
+
+      [cors]
+      origins = app://obsidian.md,capacitor://localhost,http://localhost
+      credentials = true
+      headers = accept, authorization, content-type, origin, referer
+      methods = GET, PUT, POST, HEAD, DELETE
+      max_age = 3600
+
+  # ---------------------------------------------------------------- Caddy
+  - path: /opt/livesync/Caddyfile
+    content: |
+%{ if acme_email != "" ~}
+      {
+        email ${acme_email}
+      }
+
+%{ endif ~}
+      ${domain} {
+        # The CouchDB admin UI is not exposed publicly; use the SSH tunnel.
+        @fauxton path /_utils /_utils/*
+        respond @fauxton 404
+
+        reverse_proxy couchdb:5984 {
+          # Stream LiveSync's long-running _changes feed without buffering.
+          flush_interval -1
+        }
+
+        header Strict-Transport-Security "max-age=31536000"
+      }
+
+  # ---------------------------------------------------------------- Compose
+  - path: /opt/livesync/docker-compose.yml
+    content: |
+      services:
+        couchdb:
+          image: ${couchdb_image}
+          restart: unless-stopped
+          env_file: .env
+          volumes:
+            - /mnt/livesync-data/couchdb:/opt/couchdb/data
+            - ./couchdb/local.d:/opt/couchdb/etc/local.d
+          ports:
+            # Only reachable from the VM itself (and through the SSH tunnel).
+            - "127.0.0.1:5984:5984"
+
+        caddy:
+          image: ${caddy_image}
+          restart: unless-stopped
+          depends_on:
+            - couchdb
+          ports:
+            - "80:80"
+            - "443:443"
+          volumes:
+            - ./Caddyfile:/etc/caddy/Caddyfile:ro
+            # Certificates live on the data disk so a re-created VM reuses them.
+            - /mnt/livesync-data/caddy/data:/data
+            - /mnt/livesync-data/caddy/config:/config
+
+  # ---------------------------------------------------------------- Bootstrap
+  - path: /opt/livesync/bootstrap.sh
+    permissions: "0700"
+    content: |
+      #!/bin/bash
+      set -euxo pipefail
+
+      sysctl --system
+
+      # Data disk
+      mountpoint -q /mnt/livesync-data || mount /mnt/livesync-data
+      mkdir -p /mnt/livesync-data/couchdb /mnt/livesync-data/caddy/data /mnt/livesync-data/caddy/config
+
+      # Docker Engine + Compose plugin from Docker's apt repository
+      . /etc/os-release
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+      chmod a+r /etc/apt/keyrings/docker.asc
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $${VERSION_CODENAME} stable" \
+        > /etc/apt/sources.list.d/docker.list
+      apt-get update
+      DEBIAN_FRONTEND=noninteractive apt-get install -y \
+        docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      systemctl enable --now docker
+
+      # DuckDNS: update now (with retries) and every 5 minutes afterwards
+      systemctl daemon-reload
+      systemctl enable --now duckdns-update.timer
+      for i in 1 2 3 4 5; do /usr/local/bin/duckdns-update && break || sleep 10; done
+
+      # Start CouchDB + Caddy (Caddy fetches the certificate on first start)
+      cd /opt/livesync
+      docker compose pull
+      docker compose up -d
+
+runcmd:
+  - [ /opt/livesync/bootstrap.sh ]
+
+final_message: "LiveSync server bootstrap finished after $UPTIME seconds"
