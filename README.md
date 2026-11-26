@@ -34,10 +34,62 @@ needed) and Docker log rotation.
 2. **OpenTofu ≥ 1.6** and the **gcloud CLI**, logged in:
    ```bash
    gcloud auth login
-   gcloud auth application-default login
    ```
-3. **DuckDNS**: log in at <https://www.duckdns.org>, add a subdomain (e.g. `mahee-notes`),
+3. **Cloud Resource Manager API** turned on. OpenTofu reads the project through this
+   API before it can turn on any other API, so you must turn it on once by hand:
+   ```bash
+   gcloud services enable cloudresourcemanager.googleapis.com --project <your-project-id>
+   ```
+4. **Credentials for OpenTofu.** Pick one option (see [OpenTofu credentials](#opentofu-credentials)).
+5. **DuckDNS**: log in at <https://www.duckdns.org>, add a subdomain (e.g. `mahee-notes`),
    copy your token. The IP it shows doesn't matter — the VM updates it.
+
+## OpenTofu credentials
+
+OpenTofu uses your Application Default Credentials (ADC). Pick one option.
+
+### Option A: your own user account (simplest)
+
+```bash
+gcloud auth application-default login
+```
+
+OpenTofu gets all the permissions of your user, usually Owner of the project.
+
+### Option B: a service account with fewer permissions (recommended)
+
+OpenTofu impersonates a service account that has only the roles this project needs.
+Your user keeps its own access, but `tofu` cannot do more than the service account can.
+
+```bash
+PROJECT=<your-project-id>
+SA=tofu-livesync@$PROJECT.iam.gserviceaccount.com
+
+# 1. Create the service account
+gcloud iam service-accounts create tofu-livesync --project $PROJECT \
+  --display-name "OpenTofu for LiveSync"
+
+# 2. Give it only what this project needs
+for ROLE in roles/compute.admin roles/serviceusage.serviceUsageAdmin roles/browser; do
+  gcloud projects add-iam-policy-binding $PROJECT \
+    --member "serviceAccount:$SA" --role $ROLE
+done
+
+# 3. Allow your user to impersonate it (only this one service account)
+gcloud iam service-accounts add-iam-policy-binding $SA --project $PROJECT \
+  --member "user:<your-email>" --role roles/iam.serviceAccountTokenCreator
+
+# 4. Make ADC impersonate it
+gcloud auth application-default login --impersonate-service-account $SA
+```
+
+Notes:
+
+- Step 3 can take a few minutes to apply. Until then, `tofu plan` fails with
+  `Permission 'iam.serviceAccounts.getAccessToken' denied`. Wait and try again.
+- The project Owner role does not include impersonation. You need step 3 even as Owner.
+- If you set `billing_account_id` (budget alert), the service account also needs
+  `roles/billing.costsManager` on the billing account.
 
 ## Deploy
 
