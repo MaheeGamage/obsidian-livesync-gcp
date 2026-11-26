@@ -1,0 +1,9 @@
+# Optional: keep the OpenTofu state in your own private GCS bucket.
+# Copy this file to backend.tf (git ignores it) and set your bucket name.
+# See README "Remote state (optional)".
+terraform {
+  backend "gcs" {
+    bucket = "<your-project-id>-tfstate"
+    prefix = "livesync"
+  }
+}

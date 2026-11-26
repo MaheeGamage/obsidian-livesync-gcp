@@ -117,6 +117,42 @@ curl -u "$(tofu output -raw couchdb_user):$(tofu output -raw couchdb_password)" 
 # {"status":"ok",...}
 ```
 
+## Remote state (optional)
+
+By default, OpenTofu keeps its state in `terraform.tfstate` on your computer. The state
+contains the CouchDB password and the DuckDNS token. If you lose the file, OpenTofu can
+no longer manage the server. You can keep the state in a private Cloud Storage bucket
+instead. This does not change or restart the VM.
+
+It stays free if the bucket uses the **Standard** class in **one** of `us-west1`,
+`us-central1` or `us-east1` (not the multi-region `US`). The state file is a few KB.
+
+```bash
+PROJECT=<your-project-id>
+BUCKET=$PROJECT-tfstate
+
+# 1. Create a private, versioned bucket
+gcloud storage buckets create gs://$BUCKET --project $PROJECT \
+  --location us-central1 --default-storage-class STANDARD \
+  --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update gs://$BUCKET --versioning
+
+# 2. Only if you use the service account (Option B): give it access to this bucket
+gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
+  --member "serviceAccount:tofu-livesync@$PROJECT.iam.gserviceaccount.com" \
+  --role roles/storage.objectAdmin
+
+# 3. Point OpenTofu at the bucket (git ignores backend.tf)
+cp backend.tf.example backend.tf     # then set the bucket name in backend.tf
+
+# 4. Copy the existing state into the bucket, then check
+tofu init -migrate-state             # answer "yes"
+tofu plan                            # expect: No changes
+```
+
+When `tofu plan` shows `No changes`, you can delete the local `terraform.tfstate` and
+`terraform.tfstate.backup`.
+
 ## Connect Obsidian
 
 **Before you start:** back up the vault, and turn off Remotely Save (or any other sync)

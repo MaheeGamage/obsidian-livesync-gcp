@@ -10,6 +10,7 @@ TLS via Caddy. See README.md for the user-facing guide.
 - `variables.tf` – inputs; region/disk validations enforce free-tier limits.
 - `main.tf` – APIs, VPC + firewall, data disk, VM, optional budget.
 - `outputs.tf` – URL, credentials (sensitive), SSH / tunnel commands.
+- `backend.tf.example` – optional GCS remote state. Users copy it to `backend.tf`, which git ignores (the bucket name is per user). The bucket is created by hand with `gcloud`, not by tofu (see README "Remote state").
 - `templates/cloud-init.yaml.tftpl` – everything that runs on the VM: swap, data-disk mount, DuckDNS timer, CouchDB `local.ini` for LiveSync, Caddyfile, docker-compose, bootstrap script.
 
 ## Commands
@@ -51,5 +52,4 @@ Changes must keep the deployment at zero cost:
 ## Possible next steps (not built yet)
 
 - Nightly CouchDB backup to a free-tier Cloud Storage bucket (5 GB, US regions).
-- Remote state in a private GCS bucket.
 - Vault cleanup / archiving process.
